@@ -16,6 +16,17 @@ export const itemsApi = {
   })
 };
 
+export const transfersApi = {
+  initiate: (itemId, fromUserId, toUserId) =>
+    api.post(`/items/${itemId}/transfers`, { fromUserId, toUserId }),
+  listForItem: (itemId) => api.get(`/items/${itemId}/transfers`),
+  custodyHistory: (itemId) => api.get(`/items/${itemId}/custody-history`),
+  pendingForItem: (itemId) => api.get(`/items/${itemId}/pending-transfer`),
+  accept: (transferId, userId) => api.post(`/transfers/${transferId}/accept`, { userId }),
+  reject: (transferId, userId) => api.post(`/transfers/${transferId}/reject`, { userId }),
+  cancel: (transferId, userId) => api.post(`/transfers/${transferId}/cancel`, { userId })
+};
+
 export const familyApi = {
   getAll: () => api.get('/family'),
   getById: (id) => api.get(`/family/${id}`),

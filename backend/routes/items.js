@@ -1,4 +1,5 @@
 const storage = require('../data/storage');
+const custodyTransfer = require('../services/custodyTransfer');
 const fs = require('fs');
 const path = require('path');
 
@@ -26,6 +27,8 @@ async function routes(fastify, options) {
     const family = storage.getAll('family');
     const logs = storage.getAll('logs');
     const valuations = storage.getAll('valuations');
+    const custodyHistory = custodyTransfer.getCustodyHistory(id);
+    const pendingTransfer = custodyTransfer.getPendingTransferForItem(id);
 
     return {
       ...item,
@@ -33,7 +36,9 @@ async function routes(fastify, options) {
       receiver: family.find(f => f.id === item.receiverId) || null,
       inheritor: family.find(f => f.id === item.inheritorId) || null,
       logs: logs.filter(l => l.itemId === id),
-      valuations: valuations.filter(v => v.itemId === id)
+      valuations: valuations.filter(v => v.itemId === id),
+      custodyHistory,
+      pendingTransfer
     };
   });
 
@@ -61,7 +66,11 @@ async function routes(fastify, options) {
 
   fastify.put('/api/items/:id', async (request, reply) => {
     const { id } = request.params;
-    const updated = storage.update('items', id, request.body);
+    const updates = { ...request.body };
+    if ('receiverId' in updates) {
+      delete updates.receiverId;
+    }
+    const updated = storage.update('items', id, updates);
     if (!updated) {
       return reply.code(404).send({ error: '物品不存在' });
     }
@@ -74,6 +83,19 @@ async function routes(fastify, options) {
     logs.forEach(log => storage.remove('logs', log.id));
     const valuations = storage.getAll('valuations').filter(v => v.itemId === id);
     valuations.forEach(v => storage.remove('valuations', v.id));
+
+    const transfers = storage.getAll('transfers').filter(t => t.itemId === id);
+    if (transfers.length > 0) {
+      const allTransfers = storage.getAll('transfers');
+      const remaining = allTransfers.filter(t => t.itemId !== id);
+      storage.writeData('transfers', remaining);
+    }
+    const custodyRecords = storage.getAll('custodyRecords').filter(r => r.itemId === id);
+    if (custodyRecords.length > 0) {
+      const allRecords = storage.getAll('custodyRecords');
+      const remaining = allRecords.filter(r => r.itemId !== id);
+      storage.writeData('custodyRecords', remaining);
+    }
 
     const deleted = storage.remove('items', id);
     if (!deleted) {

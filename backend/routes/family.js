@@ -58,6 +58,25 @@ async function routes(fastify, options) {
       }
     });
 
+    const transfers = storage.getAll('transfers');
+    const now = new Date().toISOString();
+    let transfersChanged = false;
+    const updatedTransfers = transfers.map(t => {
+      if (t.status === 'pending' && (t.fromUserId === id || t.toUserId === id)) {
+        transfersChanged = true;
+        return {
+          ...t,
+          status: 'cancelled',
+          processedAt: now,
+          conflictReason: 'member_deleted'
+        };
+      }
+      return t;
+    });
+    if (transfersChanged) {
+      storage.writeData('transfers', updatedTransfers);
+    }
+
     const deleted = storage.remove('family', id);
     if (!deleted) {
       return reply.code(404).send({ error: '家庭成员不存在' });
