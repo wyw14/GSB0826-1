@@ -2,16 +2,39 @@ const fs = require('fs');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 
-const DATA_DIR = path.join(__dirname);
-const UPLOADS_DIR = path.join(__dirname, '..', 'uploads');
+let DATA_DIR = process.env.ARCHIVE_DATA_DIR
+  ? path.resolve(process.env.ARCHIVE_DATA_DIR)
+  : path.join(__dirname);
+let UPLOADS_DIR = path.join(DATA_DIR, '..', 'uploads');
+let FILES = buildFiles(DATA_DIR);
 
-const FILES = {
-  items: path.join(DATA_DIR, 'items.json'),
-  family: path.join(DATA_DIR, 'family.json'),
-  logs: path.join(DATA_DIR, 'logs.json'),
-  valuations: path.join(DATA_DIR, 'valuations.json'),
-  reminders: path.join(DATA_DIR, 'reminders.json')
-};
+// Test-only failpoint. When `renameFailKey` is set, writeManyAtomic simulates a
+// persistence failure at that file's commit. `renameFailAfter` chooses whether
+// the failure fires just BEFORE the rename (default) or immediately AFTER the
+// rename lands on disk — the latter proves rollback reverts a file whose own
+// write actually succeeded, not just staged temps.
+let renameFailKey = null;
+let renameFailAfter = false;
+
+function buildFiles(dir) {
+  return {
+    items: path.join(dir, 'items.json'),
+    family: path.join(dir, 'family.json'),
+    logs: path.join(dir, 'logs.json'),
+    valuations: path.join(dir, 'valuations.json'),
+    reminders: path.join(dir, 'reminders.json'),
+    transfers: path.join(dir, 'transfers.json'),
+    custodyRecords: path.join(dir, 'custodyRecords.json')
+  };
+}
+
+// Allows tests to point storage at a scratch directory without touching the
+// real data files. Also used to re-derive paths after DATA_DIR changes.
+function configure(dir) {
+  DATA_DIR = path.resolve(dir);
+  UPLOADS_DIR = path.join(DATA_DIR, '..', 'uploads');
+  FILES = buildFiles(DATA_DIR);
+}
 
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) {
@@ -26,7 +49,7 @@ function initData() {
   Object.entries(FILES).forEach(([key, filePath]) => {
     if (!fs.existsSync(filePath)) {
       const initialData = key === 'family' ? getDefaultFamily() : [];
-      fs.writeFileSync(filePath, JSON.stringify(initialData, null, 2));
+      writeDataAtomic(key, initialData);
     }
   });
 }
@@ -48,9 +71,110 @@ function readData(fileKey) {
   return JSON.parse(content || '[]');
 }
 
-function writeData(fileKey, data) {
+// Durable single-file write: serialize to a temp file, then atomically rename
+// it over the target so a reader never observes a half-written file.
+function writeDataAtomic(fileKey, data) {
   const filePath = FILES[fileKey];
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+  fs.renameSync(tmp, filePath);
+}
+
+// Backwards-compatible name used by legacy callers.
+function writeData(fileKey, data) {
+  writeDataAtomic(fileKey, data);
+}
+
+// All-or-nothing write across several JSON files. This is a small transaction:
+//
+//   1. Snapshot the raw bytes of every target file BEFORE touching disk.
+//   2. Serialize every payload to its own temp file.
+//   3. Rename the temps into place one by one (each rename is itself atomic).
+//   4. If ANY rename fails, roll every already-committed file back to its
+//      pre-operation snapshot using the same durable temp-file + rename, then
+//      re-throw so the caller sees the failure.
+//
+// The snapshot is captured up front and in memory, so a mid-sequence failure
+// (e.g. the custodian file committed but the ledger/transfer write fails) can
+// never leave a partial commit: callers always observe either the complete new
+// state or the exact pre-operation state.
+function writeManyAtomic(updates) {
+  // 1. Pre-operation snapshots (raw bytes, or null when the file is absent).
+  const snapshots = updates.map(({ fileKey }) => {
+    const filePath = FILES[fileKey];
+    return {
+      fileKey,
+      filePath,
+      existed: fs.existsSync(filePath),
+      content: fs.existsSync(filePath) ? fs.readFileSync(filePath) : null
+    };
+  });
+
+  // 2. Stage every payload to a temp file first.
+  const tmps = [];
+  try {
+    for (const { fileKey, data } of updates) {
+      const filePath = FILES[fileKey];
+      const tmp = tmpName(filePath);
+      fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+      tmps.push({ tmp, filePath, fileKey });
+    }
+  } catch (err) {
+    tmps.forEach(t => safeUnlink(t.tmp));
+    throw err;
+  }
+
+  // 3. Commit phase: rename temps into place.
+  const committed = [];
+  try {
+    for (const t of tmps) {
+      const failHere = renameFailKey && renameFailKey === t.fileKey;
+      if (failHere && !renameFailAfter) {
+        // Fail before the rename: this file never commits.
+        throw new Error(`simulated write failure for "${t.fileKey}"`);
+      }
+      fs.renameSync(t.tmp, t.filePath);
+      committed.push(t.fileKey);
+      if (failHere && renameFailAfter) {
+        // Fail after the rename landed: this file IS committed, so rollback
+        // must revert it (and every earlier file) to the snapshot.
+        throw new Error(`simulated write failure after commit for "${t.fileKey}"`);
+      }
+    }
+  } catch (err) {
+    // 4. Roll every committed file back to its pre-operation snapshot.
+    rollback(snapshots, committed);
+    // Discard any temps that never made it into place.
+    tmps.forEach(t => safeUnlink(t.tmp));
+    throw err;
+  }
+}
+
+function tmpName(filePath) {
+  return `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+}
+
+// Restore each committed file to its captured snapshot using a durable
+// temp-file + rename so the rollback itself cannot leave a half-written file.
+function rollback(snapshots, committedKeys) {
+  committedKeys.forEach(fileKey => {
+    const snap = snapshots.find(s => s.fileKey === fileKey);
+    if (!snap) return;
+    if (snap.existed) {
+      const tmp = tmpName(snap.filePath);
+      fs.writeFileSync(tmp, snap.content);
+      fs.renameSync(tmp, snap.filePath);
+    } else {
+      // File did not exist before the operation; remove what we created.
+      safeUnlink(snap.filePath);
+    }
+  });
+}
+
+function safeUnlink(p) {
+  try {
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  } catch (_) { /* ignore */ }
 }
 
 function getAll(fileKey) {
@@ -66,7 +190,7 @@ function create(fileKey, item) {
   const data = readData(fileKey);
   const newItem = { id: uuidv4(), createdAt: new Date().toISOString(), ...item };
   data.push(newItem);
-  writeData(fileKey, data);
+  writeDataAtomic(fileKey, data);
   return newItem;
 }
 
@@ -75,7 +199,7 @@ function update(fileKey, id, updates) {
   const index = data.findIndex(item => item.id === id);
   if (index === -1) return null;
   data[index] = { ...data[index], ...updates, updatedAt: new Date().toISOString() };
-  writeData(fileKey, data);
+  writeDataAtomic(fileKey, data);
   return data[index];
 }
 
@@ -83,18 +207,36 @@ function remove(fileKey, id) {
   const data = readData(fileKey);
   const filtered = data.filter(item => item.id !== id);
   if (filtered.length === data.length) return false;
-  writeData(fileKey, filtered);
+  writeDataAtomic(fileKey, filtered);
   return true;
+}
+
+// Test helpers -------------------------------------------------------------
+// `after=false` (default): fail before committing `fileKey` (earlier files
+// already on disk). `after=true`: fail after `fileKey`'s rename lands, so the
+// file is genuinely committed and must be rolled back.
+function __setRenameFailure(fileKey, after = false) {
+  renameFailKey = fileKey;
+  renameFailAfter = !!after;
+}
+
+function __getDataDir() {
+  return DATA_DIR;
 }
 
 module.exports = {
   initData,
-  UPLOADS_DIR,
+  configure,
+  get UPLOADS_DIR() { return UPLOADS_DIR; },
   getAll,
   getById,
   create,
   update,
   remove,
   readData,
-  writeData
+  writeData,
+  writeDataAtomic,
+  writeManyAtomic,
+  __setRenameFailure,
+  __getDataDir
 };

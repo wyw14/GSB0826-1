@@ -50,6 +50,15 @@ export const timelineApi = {
   getAll: () => api.get('/timeline')
 };
 
+export const transfersApi = {
+  list: (itemId) => api.get('/transfers', { params: { itemId } }),
+  custodyRecords: (itemId) => api.get(`/items/${itemId}/custody-records`),
+  request: (itemId, data) => api.post(`/items/${itemId}/transfers`, data),
+  accept: (transferId, operatorId) => api.post(`/transfers/${transferId}/accept`, { operatorId }),
+  reject: (transferId, operatorId) => api.post(`/transfers/${transferId}/reject`, { operatorId }),
+  cancel: (transferId, operatorId) => api.post(`/transfers/${transferId}/cancel`, { operatorId })
+};
+
 export const statsApi = {
   get: () => api.get('/stats')
 };

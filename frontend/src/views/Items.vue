@@ -129,10 +129,11 @@
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="接收者">
-              <el-select v-model="form.receiverId" placeholder="选择家庭成员" clearable>
+            <el-form-item :label="editMode ? '当前保管人' : '接收者'">
+              <el-select v-model="form.receiverId" placeholder="选择家庭成员" clearable :disabled="editMode">
                 <el-option v-for="m in familyMembers" :key="m.id" :label="`${m.name} (${m.relation})`" :value="m.id" />
               </el-select>
+              <div v-if="editMode" class="field-hint">保管人只能通过物品详情页的“保管权流转”变更</div>
             </el-form-item>
           </el-col>
           <el-col :span="8">
@@ -453,5 +454,11 @@ onMounted(() => {
 }
 .empty-state {
   padding: 60px 0;
+}
+.field-hint {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.4;
+  margin-top: 4px;
 }
 </style>
