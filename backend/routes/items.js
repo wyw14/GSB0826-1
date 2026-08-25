@@ -1,4 +1,5 @@
 const storage = require('../data/storage');
+const transferService = require('../services/transferService');
 const fs = require('fs');
 const path = require('path');
 
@@ -33,7 +34,10 @@ async function routes(fastify, options) {
       receiver: family.find(f => f.id === item.receiverId) || null,
       inheritor: family.find(f => f.id === item.inheritorId) || null,
       logs: logs.filter(l => l.itemId === id),
-      valuations: valuations.filter(v => v.itemId === id)
+      valuations: valuations.filter(v => v.itemId === id),
+      transfers: transferService.listTransfersForItem(id),
+      pendingTransfer: transferService.getPendingTransfer(id),
+      custodyRecords: transferService.listCustodyRecordsForItem(id)
     };
   });
 
@@ -61,10 +65,17 @@ async function routes(fastify, options) {
 
   fastify.put('/api/items/:id', async (request, reply) => {
     const { id } = request.params;
-    const updated = storage.update('items', id, request.body);
-    if (!updated) {
+    const existing = storage.getById('items', id);
+    if (!existing) {
       return reply.code(404).send({ error: '物品不存在' });
     }
+    // 保管人（receiverId）只能通过转移流程变更，通用更新接口不得绕过
+    if (request.body && 'receiverId' in request.body && request.body.receiverId !== existing.receiverId) {
+      return reply.code(400).send({ error: '当前保管人不能通过编辑修改，请使用保管权转移流程' });
+    }
+    const updates = { ...request.body };
+    delete updates.receiverId;
+    const updated = storage.update('items', id, updates);
     return updated;
   });
 

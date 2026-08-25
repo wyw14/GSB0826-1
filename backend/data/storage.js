@@ -2,16 +2,29 @@ const fs = require('fs');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 
-const DATA_DIR = path.join(__dirname);
+const DEFAULT_DATA_DIR = __dirname;
 const UPLOADS_DIR = path.join(__dirname, '..', 'uploads');
 
-const FILES = {
-  items: path.join(DATA_DIR, 'items.json'),
-  family: path.join(DATA_DIR, 'family.json'),
-  logs: path.join(DATA_DIR, 'logs.json'),
-  valuations: path.join(DATA_DIR, 'valuations.json'),
-  reminders: path.join(DATA_DIR, 'reminders.json')
+const FILE_NAMES = {
+  items: 'items.json',
+  family: 'family.json',
+  logs: 'logs.json',
+  valuations: 'valuations.json',
+  reminders: 'reminders.json',
+  transfers: 'transfers.json',
+  custodyRecords: 'custodyRecords.json'
 };
+
+let DATA_DIR = DEFAULT_DATA_DIR;
+let FILES = buildFiles(DATA_DIR);
+
+function buildFiles(dir) {
+  const files = {};
+  Object.entries(FILE_NAMES).forEach(([key, name]) => {
+    files[key] = path.join(dir, name);
+  });
+  return files;
+}
 
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) {
@@ -31,6 +44,13 @@ function initData() {
   });
 }
 
+// 仅用于测试：切换数据目录并重新初始化，实现测试数据隔离
+function useDataDir(dir) {
+  DATA_DIR = dir;
+  FILES = buildFiles(dir);
+  initData();
+}
+
 function getDefaultFamily() {
   return [
     { id: uuidv4(), name: '爷爷', relation: '祖父', birthYear: 1945, isAlive: false, photo: null },
@@ -48,9 +68,45 @@ function readData(fileKey) {
   return JSON.parse(content || '[]');
 }
 
+// 原子写入：先写临时文件，再重命名替换目标文件，避免写一半留下损坏文件
 function writeData(fileKey, data) {
   const filePath = FILES[fileKey];
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
+  const tmpPath = `${filePath}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2));
+  fs.renameSync(tmpPath, filePath);
+}
+
+// 多文件原子提交：先写入全部临时文件，再统一重命名。
+// 任一环节失败时用内存快照回滚已替换的文件，保证不会只成功一半。
+function writeMultipleAtomic(entries) {
+  const keys = Object.keys(entries);
+  const backups = {};
+  const tmpPaths = {};
+  const renamed = [];
+
+  try {
+    keys.forEach(key => {
+      const filePath = FILES[key];
+      backups[key] = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : null;
+      const tmpPath = `${filePath}.tx-${uuidv4()}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(entries[key], null, 2));
+      tmpPaths[key] = tmpPath;
+    });
+    keys.forEach(key => {
+      fs.renameSync(tmpPaths[key], FILES[key]);
+      renamed.push(key);
+    });
+  } catch (err) {
+    renamed.forEach(key => {
+      const restoreTmp = `${FILES[key]}.rollback-${uuidv4()}.tmp`;
+      fs.writeFileSync(restoreTmp, backups[key] === null ? '[]' : backups[key]);
+      fs.renameSync(restoreTmp, FILES[key]);
+    });
+    Object.values(tmpPaths).forEach(tmp => {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    });
+    throw err;
+  }
 }
 
 function getAll(fileKey) {
@@ -89,6 +145,7 @@ function remove(fileKey, id) {
 
 module.exports = {
   initData,
+  useDataDir,
   UPLOADS_DIR,
   getAll,
   getById,
@@ -96,5 +153,6 @@ module.exports = {
   update,
   remove,
   readData,
-  writeData
+  writeData,
+  writeMultipleAtomic
 };

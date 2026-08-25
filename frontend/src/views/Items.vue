@@ -129,10 +129,11 @@
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="接收者">
-              <el-select v-model="form.receiverId" placeholder="选择家庭成员" clearable>
+            <el-form-item label="当前保管人">
+              <el-select v-model="form.receiverId" placeholder="选择家庭成员" clearable :disabled="editMode">
                 <el-option v-for="m in familyMembers" :key="m.id" :label="`${m.name} (${m.relation})`" :value="m.id" />
               </el-select>
+              <div v-if="editMode" class="receiver-hint">保管人需在物品详情页通过转移流程变更</div>
             </el-form-item>
           </el-col>
           <el-col :span="8">
@@ -301,7 +302,9 @@ async function saveItem() {
 
   try {
     if (editMode.value) {
-      await itemsApi.update(editId.value, data);
+      // 保管人只能通过转移流程变更，编辑不提交 receiverId
+      const { receiverId, ...updateData } = data;
+      await itemsApi.update(editId.value, updateData);
       ElMessage.success('更新成功');
     } else {
       await itemsApi.create(data);
@@ -453,5 +456,10 @@ onMounted(() => {
 }
 .empty-state {
   padding: 60px 0;
+}
+.receiver-hint {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.4;
 }
 </style>
