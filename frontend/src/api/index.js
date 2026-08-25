@@ -46,6 +46,15 @@ export const remindersApi = {
   generateYearly: () => api.post('/reminders/generate-yearly')
 };
 
+export const transfersApi = {
+  create: (itemId, data) => api.post(`/items/${itemId}/transfers`, data),
+  listForItem: (itemId) => api.get(`/items/${itemId}/transfers`),
+  custodyRecords: (itemId) => api.get(`/items/${itemId}/custody-records`),
+  accept: (id, data) => api.post(`/transfers/${id}/accept`, data),
+  reject: (id, data) => api.post(`/transfers/${id}/reject`, data),
+  cancel: (id, data) => api.post(`/transfers/${id}/cancel`, data)
+};
+
 export const timelineApi = {
   getAll: () => api.get('/timeline')
 };
