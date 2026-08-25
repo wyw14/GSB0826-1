@@ -26,6 +26,7 @@ fastify.register(require('./routes/logs'));
 fastify.register(require('./routes/valuations'));
 fastify.register(require('./routes/reminders'));
 fastify.register(require('./routes/timeline'));
+fastify.register(require('./routes/transfers'));
 
 fastify.get('/api/health', async (request, reply) => {
   return { status: 'ok', timestamp: new Date().toISOString() };
