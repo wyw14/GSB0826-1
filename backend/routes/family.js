@@ -1,4 +1,5 @@
 const storage = require('../data/storage');
+const transferService = require('../services/transferService');
 
 async function routes(fastify, options) {
   fastify.get('/api/family', async (request, reply) => {
@@ -47,6 +48,7 @@ async function routes(fastify, options) {
 
   fastify.delete('/api/family/:id', async (request, reply) => {
     const { id } = request.params;
+    await transferService.cancelPendingForMember(id, '成员已删除，转移申请自动作废');
     const items = storage.getAll('items');
     items.forEach(item => {
       const updates = {};
