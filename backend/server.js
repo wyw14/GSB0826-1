@@ -21,6 +21,7 @@ fastify.register(require('@fastify/static'), {
 });
 
 fastify.register(require('./routes/items'));
+fastify.register(require('./routes/transfers'));
 fastify.register(require('./routes/family'));
 fastify.register(require('./routes/logs'));
 fastify.register(require('./routes/valuations'));

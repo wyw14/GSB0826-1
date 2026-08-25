@@ -132,6 +132,61 @@
           </div>
         </el-card>
 
+        <el-card shadow="hover" style="margin-top: 20px;" class="custody-card">
+          <template #header>
+            <div class="card-header">
+              <span><el-icon><Switch /></el-icon> 保管权流转</span>
+              <el-button
+                size="small"
+                type="primary"
+                :disabled="!currentCustodian || !!pendingTransfer"
+                @click="showTransferDialog"
+              >发起转移</el-button>
+            </div>
+          </template>
+
+          <div class="custodian-line">
+            <span class="custodian-label">当前保管人：</span>
+            <template v-if="currentCustodian">
+              <el-avatar :size="32" style="background: #409eff;">{{ currentCustodian.name.charAt(0) }}</el-avatar>
+              <span class="custodian-name">{{ currentCustodian.name }}</span>
+              <span class="custodian-relation">{{ currentCustodian.relation }}</span>
+            </template>
+            <span v-else class="no-data">未设置（请先在录入时指定接收者）</span>
+          </div>
+
+          <el-alert
+            v-if="pendingTransfer"
+            class="pending-alert"
+            type="warning"
+            :closable="false"
+            show-icon
+          >
+            <template #title>
+              待处理申请：{{ memberName(pendingTransfer.fromId) }} → {{ memberName(pendingTransfer.toId) }}
+            </template>
+            <div class="pending-actions">
+              <el-button size="small" type="success" @click="handleAccept(pendingTransfer)">接受</el-button>
+              <el-button size="small" type="danger" @click="handleReject(pendingTransfer)">拒绝</el-button>
+              <el-button size="small" @click="handleCancel(pendingTransfer)">撤销</el-button>
+            </div>
+          </el-alert>
+
+          <h4 class="history-title">流转记录</h4>
+          <el-timeline v-if="custodyRecords.length" class="custody-timeline">
+            <el-timeline-item
+              v-for="rec in custodyRecords"
+              :key="rec.id"
+              :timestamp="formatTime(rec.transferredAt)"
+              placement="top"
+              type="primary"
+            >
+              {{ memberName(rec.fromId) }} 将物品交给了 {{ memberName(rec.toId) }}
+            </el-timeline-item>
+          </el-timeline>
+          <el-empty v-else description="暂无流转记录" :image-size="60" />
+        </el-card>
+
         <el-card shadow="hover" style="margin-top: 20px;">
           <template #header>
             <div class="card-header">
@@ -185,6 +240,29 @@
         </el-card>
       </el-col>
     </el-row>
+
+    <el-dialog v-model="transferDialogVisible" title="发起保管权转移" width="460px">
+      <el-form label-width="100px">
+        <el-form-item label="当前保管人">
+          <span v-if="currentCustodian">{{ currentCustodian.name }}（{{ currentCustodian.relation }}）</span>
+          <span v-else class="no-data">未设置</span>
+        </el-form-item>
+        <el-form-item label="转移给">
+          <el-select v-model="transferTargetId" placeholder="选择家庭成员" style="width: 100%;">
+            <el-option
+              v-for="m in transferCandidates"
+              :key="m.id"
+              :label="`${m.name} (${m.relation})`"
+              :value="m.id"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="transferDialogVisible = false">取消</el-button>
+        <el-button type="primary" :disabled="!transferTargetId" @click="submitTransfer">发起申请</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="valuationDialogVisible" title="添加估值记录" width="500px">
       <el-form :model="valuationForm" label-width="100px">
@@ -270,10 +348,10 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, computed, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { itemsApi, valuationsApi, logsApi } from '@/api';
+import { itemsApi, valuationsApi, logsApi, familyApi, transfersApi } from '@/api';
 
 const route = useRoute();
 const router = useRouter();
@@ -282,6 +360,90 @@ const item = ref(null);
 const activePhoto = ref(0);
 const valuationDialogVisible = ref(false);
 const logDialogVisible = ref(false);
+
+const familyMembers = ref([]);
+const transferDialogVisible = ref(false);
+const transferTargetId = ref(null);
+
+const currentCustodian = computed(() => item.value?.receiver || null);
+const transfers = computed(() => item.value?.transfers || []);
+const custodyRecords = computed(() => item.value?.custodyRecords || []);
+const pendingTransfer = computed(() => transfers.value.find(t => t.status === 'pending') || null);
+
+// Eligible targets: existing, living members other than the current custodian.
+const transferCandidates = computed(() => {
+  const custodianId = item.value?.receiverId;
+  return familyMembers.value.filter(m => m.id !== custodianId && m.isAlive !== false);
+});
+
+function memberName(id) {
+  const m = familyMembers.value.find(f => f.id === id);
+  return m ? m.name : '未知成员';
+}
+
+function formatTime(iso) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleString();
+}
+
+function showTransferDialog() {
+  if (!currentCustodian.value) {
+    ElMessage.warning('该物品还没有保管人，无法发起转移');
+    return;
+  }
+  transferTargetId.value = null;
+  transferDialogVisible.value = true;
+}
+
+async function submitTransfer() {
+  try {
+    await transfersApi.request(itemId, {
+      fromId: item.value.receiverId,
+      toId: transferTargetId.value
+    });
+    ElMessage.success('转移申请已发起');
+    transferDialogVisible.value = false;
+    loadItem();
+  } catch (e) {
+    ElMessage.error(e.response?.data?.error || '发起转移失败');
+  }
+}
+
+async function handleAccept(transfer) {
+  try {
+    // Only the receiver may accept — operate as the transfer's target.
+    await transfersApi.accept(transfer.id, transfer.toId);
+    ElMessage.success('已接受，保管权已转移');
+    loadItem();
+  } catch (e) {
+    ElMessage.error(e.response?.data?.error || '操作失败');
+    loadItem();
+  }
+}
+
+async function handleReject(transfer) {
+  try {
+    // Only the receiver may reject.
+    await transfersApi.reject(transfer.id, transfer.toId);
+    ElMessage.success('已拒绝该申请');
+    loadItem();
+  } catch (e) {
+    ElMessage.error(e.response?.data?.error || '操作失败');
+    loadItem();
+  }
+}
+
+async function handleCancel(transfer) {
+  try {
+    // Only the initiator may cancel.
+    await transfersApi.cancel(transfer.id, transfer.fromId);
+    ElMessage.success('已撤销该申请');
+    loadItem();
+  } catch (e) {
+    ElMessage.error(e.response?.data?.error || '操作失败');
+    loadItem();
+  }
+}
 
 const valuationForm = ref({
   itemId: itemId,
@@ -377,7 +539,19 @@ async function loadItem() {
   }
 }
 
-onMounted(loadItem);
+async function loadFamily() {
+  try {
+    const res = await familyApi.getAll();
+    familyMembers.value = res.data;
+  } catch (e) {
+    ElMessage.error('加载家庭成员失败');
+  }
+}
+
+onMounted(() => {
+  loadItem();
+  loadFamily();
+});
 </script>
 
 <style scoped>
@@ -504,5 +678,42 @@ onMounted(loadItem);
   justify-content: space-between;
   align-items: center;
   font-weight: 600;
+}
+.custodian-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 15px;
+}
+.custodian-label {
+  color: #909399;
+  font-size: 14px;
+}
+.custodian-name {
+  font-weight: 600;
+  color: #303133;
+}
+.custodian-relation {
+  font-size: 12px;
+  color: #909399;
+}
+.custodian-line .no-data {
+  color: #c0c4cc;
+}
+.pending-alert {
+  margin-bottom: 15px;
+}
+.pending-actions {
+  margin-top: 8px;
+  display: flex;
+  gap: 8px;
+}
+.history-title {
+  margin: 10px 0;
+  font-size: 15px;
+  color: #303133;
+}
+.custody-timeline {
+  padding-left: 5px;
 }
 </style>

@@ -1,4 +1,5 @@
 const storage = require('../data/storage');
+const custody = require('../services/custodyService');
 const fs = require('fs');
 const path = require('path');
 
@@ -33,7 +34,9 @@ async function routes(fastify, options) {
       receiver: family.find(f => f.id === item.receiverId) || null,
       inheritor: family.find(f => f.id === item.inheritorId) || null,
       logs: logs.filter(l => l.itemId === id),
-      valuations: valuations.filter(v => v.itemId === id)
+      valuations: valuations.filter(v => v.itemId === id),
+      transfers: custody.listTransfers(id),
+      custodyRecords: custody.listCustodyRecords(id)
     };
   });
 
@@ -61,10 +64,22 @@ async function routes(fastify, options) {
 
   fastify.put('/api/items/:id', async (request, reply) => {
     const { id } = request.params;
-    const updated = storage.update('items', id, request.body);
-    if (!updated) {
+    const existing = storage.getById('items', id);
+    if (!existing) {
       return reply.code(404).send({ error: '物品不存在' });
     }
+    // Custody (receiverId) may only change through the transfer flow. Reject
+    // any generic update that tries to move it to a different custodian so the
+    // ledger can never be bypassed.
+    const updates = { ...request.body };
+    if ('receiverId' in updates && updates.receiverId !== existing.receiverId) {
+      return reply.code(409).send({
+        error: '保管人只能通过转移流程变更，不能直接编辑',
+        code: 'CUSTODY_LOCKED'
+      });
+    }
+    delete updates.receiverId;
+    const updated = storage.update('items', id, updates);
     return updated;
   });
 
